@@ -1,0 +1,61 @@
+# Local deployment override — 192.168.1.155, coexisting with eestock-rs
+#
+# Source of truth: eestock-rs/design/20-external-benchmark/02-quantdinger-deploy-contract.md §4
+# Applied as:  -f docker-compose.ghcr.yml -f docker-compose.production.yml -f docker-compose.local.yml
+#
+# This file carries ONLY what cannot live in `.env`: the ghcr files write
+# CELERY_TASKS_ENABLED=true (docker-compose.yml:313) and .env is overridden by
+# `run.py load_dotenv override=False` (docker-compose.yml:349), so behaviour
+# changes must be expressed here, not in `.env`.
+#
+# Deliberately NOT present in this file (contract §4 items 3 and 4):
+#   - no `privileged`, no `cap_add`, no `security_opt: seccomp=unconfined`.
+#     Measured on this host: Landlock ABI v7, and seccomp(SECCOMP_MODE_FILTER)
+#     returns 0 under Docker's built-in default profile, so the untrusted-code
+#     backtest sandbox needs no exemption.
+#   - no change to `DB_PORT` / `REDIS_BIND` bind addresses: PostgreSQL stays on
+#     127.0.0.1:5432 and Redis on 127.0.0.1:6379 (loopback only, contract §7.1
+#     — QD's PostgreSQL 18 must never be reachable the way eestock's
+#     TimescaleDB pg16 is on 0.0.0.0:5433).
+#   - no new volumes, no network changes, no image/tag changes.
+
+services:
+  # ----- GHCR images: stop re-validating on every `up` (contract §4.1, §9.1) -----
+  # Upstream pins `pull_policy: always` + tag `latest`; with IMAGE_TAG=v6.1.3 set
+  # in .env this pins the release, and `missing` keeps `up` from stalling on a
+  # ghcr round-trip once the images exist locally.
+  env-sync:
+    pull_policy: missing
+  migration:
+    pull_policy: missing
+  backend:
+    pull_policy: missing
+    environment:
+      # Contract §4.2: Celery must stay enabled in backend, which is why
+      # `redis-jobs` + `celery-backtest-worker` are not prunable in tier A.
+      # Restated as a guard at the same value as docker-compose.ghcr.yml.
+      - CELERY_TASKS_ENABLED=true
+  celery-backtest-worker:
+    pull_policy: missing
+  celery-beat:
+    pull_policy: missing
+  frontend:
+    pull_policy: missing
+  mobile:
+    pull_policy: missing
+
+  # ----- Tier B (not started by this contract) — same policy for consistency -----
+  kafka-init:
+    pull_policy: missing
+  kafka-audit-worker:
+    pull_policy: missing
+  strategy-dispatcher-worker:
+    pull_policy: missing
+  strategy-evaluator-worker:
+    pull_policy: missing
+  scheduler-worker:
+    pull_policy: missing
+  trading-worker:
+    pull_policy: missing
+  celery-worker:
+    pull_policy: missing
