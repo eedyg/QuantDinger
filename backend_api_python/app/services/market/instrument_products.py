@@ -6,6 +6,7 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Any, Collection, Mapping
 
+from app.markets.registry import default_asset_class_for_market
 
 PRODUCT_CRYPTO = "crypto"
 PRODUCT_TOKENIZED_EQUITY = "tokenized_equity"
@@ -15,15 +16,35 @@ PRODUCT_DIRECT_EQUITY = "direct_equity"
 
 @dataclass(frozen=True)
 class InstrumentProductProfile:
-    asset_class: str = "crypto"
+    asset_class: str = ""
     product_type: str = PRODUCT_CRYPTO
     api_family: str = "spot"
     underlying_market: str = ""
     underlying_symbol: str = ""
     product_meta: dict[str, Any] | None = None
+    # Market the profile belongs to, used only to resolve an unset asset_class.
+    # Declared last so existing positional construction keeps its meaning.
+    market: str = ""
+
+    def resolved_asset_class(self) -> str:
+        """Asset class of this profile, derived from the registry when unset.
+
+        The field used to default to the literal ``"crypto"``, so any non-crypto
+        market reusing this profile silently inherited a crypto asset class (debt
+        ledger R114, second derivation point).  ``classify_instrument_product``
+        always passes an explicit value, so the crypto-venue classification is
+        unchanged; an empty value now resolves per market, and a profile with no
+        market keeps the legacy ``crypto`` answer byte for byte.
+        """
+        declared = str(self.asset_class or "").strip().lower()
+        return declared or default_asset_class_for_market(self.market)
 
     def as_dict(self) -> dict[str, Any]:
         value = asdict(self)
+        value["asset_class"] = self.resolved_asset_class()
+        # The wire shape stays exactly as before: `market` is a resolution hint,
+        # not a catalog column, so it is not published to search/DB callers.
+        value.pop("market", None)
         value["product_meta"] = dict(self.product_meta or {})
         return value
 

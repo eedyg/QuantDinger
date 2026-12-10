@@ -273,6 +273,37 @@ def market_options() -> List[Dict[str, str]]:
     return [{"value": key, "label": MARKET_MODULES[key].label} for key in list_market_keys()]
 
 
+#: Legacy ``asset_class`` fallback for the search / product faces (debt ledger R114).
+#: Every market that predates CNETF used to get the literal ``"crypto"`` from the
+#: hard-coded defaults in ``symbol_search.dedupe_symbol_results`` and
+#: ``InstrumentProductProfile``.  Their registry ``asset_class`` (equity / forex /
+#: futures) is deliberately **not** promoted to a fallback: the catalog rows of
+#: those markets still carry the seed default ``crypto``, so switching the fallback
+#: would make the search face disagree with the catalog -- the exact defect class
+#: R114 reports.  The W4 dispatch pins "other markets' default behaviour unchanged,
+#: byte for byte", so the seven pre-existing markets stay pinned here.
+LEGACY_ASSET_CLASS_FALLBACK = "crypto"
+LEGACY_ASSET_CLASS_MARKETS = frozenset(
+    {"Crypto", "USStock", "CNStock", "HKStock", "Forex", "Futures", "MOEX"}
+)
+
+
+def default_asset_class_for_market(market: str) -> str:
+    """Asset class a market's rows fall back to when the row carries none.
+
+    Resolution order: the market module's declared ``asset_class`` (the canonical
+    registry declaration, contract 06 row 4), then the legacy literal for the seven
+    pre-existing markets and for unknown markets.  CNETF resolves to the registry's
+    ``etf``; no call site hard-codes an asset class for it (debt ledger R114).
+    """
+    key = (market or "").strip()
+    if not key or key in LEGACY_ASSET_CLASS_MARKETS:
+        return LEGACY_ASSET_CLASS_FALLBACK
+    module = MARKET_MODULES.get(key)
+    declared = str(getattr(module, "asset_class", "") or "").strip().lower()
+    return declared or LEGACY_ASSET_CLASS_FALLBACK
+
+
 def _setting_configured(env: Mapping[str, str], key: str) -> bool:
     value = env.get(key)
     if value is None:

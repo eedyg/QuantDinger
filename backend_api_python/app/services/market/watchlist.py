@@ -6,10 +6,19 @@ from typing import Optional
 from app.services.market.assets import AssetResolutionError, get_asset_capabilities, get_market_asset
 from app.utils.db import get_db_connection
 
+# Sixth market registration point (debt ledger R112): every lane that guards on
+# `VALID_MARKETS` (the K-line routes, /api/market/*, services/universe.py) rejects
+# a market that is missing here, before it can reach its data source.
 VALID_MARKETS = frozenset({
-    "Crypto", "USStock", "CNStock", "HKStock", "Forex", "Futures", "MOEX",
+    "Crypto", "USStock", "CNStock", "HKStock", "Forex", "Futures", "MOEX", "CNETF",
 })
 CN_A_SHARE_PATTERN = re.compile(r"^\d{6}$")
+
+#: Markets whose canonical symbol *is* a bare 6-digit on-exchange code (R112).
+#: CNETF ETF codes (15xxxx / 5xxxxx) collide with `CN_A_SHARE_PATTERN`, so the
+#: A-share guard must not claim them. `CNStock` stays in the set, so its existing
+#: behaviour is untouched; 6-digit codes keep being rejected for every other market.
+SIX_DIGIT_CODE_MARKETS = frozenset({"CNStock", "CNETF"})
 
 
 def normalize_symbol(symbol: str) -> str:
@@ -22,7 +31,7 @@ def validate_watchlist_pair(market: str, symbol: str) -> Optional[str]:
         return f"Unsupported market '{market}'. Must be one of: {', '.join(sorted(VALID_MARKETS))}"
     if not symbol:
         return "Empty symbol"
-    if CN_A_SHARE_PATTERN.match(symbol) and market != "CNStock":
+    if CN_A_SHARE_PATTERN.match(symbol) and market not in SIX_DIGIT_CODE_MARKETS:
         return f"Symbol '{symbol}' looks like a Chinese A-share code; market must be CNStock, not {market}"
     if symbol.endswith(".HK") and market != "HKStock":
         return f"Symbol '{symbol}' looks like a Hong Kong stock; market must be HKStock, not {market}"

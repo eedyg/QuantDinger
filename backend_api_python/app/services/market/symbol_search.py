@@ -18,6 +18,7 @@ from app.services.market_context import (
     normalize_market_type,
     SUPPORTED_CRYPTO_EXCHANGE_IDS,
 )
+from app.markets.registry import default_asset_class_for_market
 from app.utils.cache import CacheManager
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
@@ -31,7 +32,15 @@ CRYPTO_EXCHANGE_FALLBACK_ORDER = ("binance", "bitget", "bybit", "okx", "gate", "
 
 
 def dedupe_symbol_results(items: Iterable[dict], limit: int) -> list:
-    """Normalize, dedupe, and limit symbol search results."""
+    """Normalize, dedupe, and limit symbol search results.
+
+    ``asset_class`` is never invented here (debt ledger R114): the row's own value
+    wins, then the catalog row in ``qd_market_symbols`` -- the same column the
+    ``/api/market/assets/search`` face reports, so the two faces cannot disagree --
+    then the market module's declared asset class from ``app.markets.registry``.
+    The historical ``crypto`` default survives as the last resort for markets the
+    registry does not classify for this face (and for every pre-CNETF market).
+    """
     out = []
     seen = set()
     for item in items or []:
@@ -44,7 +53,7 @@ def dedupe_symbol_results(items: Iterable[dict], limit: int) -> list:
         market_type = normalize_market_type(item.get("market_type"), market=market)
         instrument_id = str(item.get("instrument_id") or item.get("instrumentId") or "").strip()
         settle_currency = str(item.get("settle_currency") or item.get("settleCurrency") or "").strip().upper()
-        asset_class = str(item.get("asset_class") or "crypto").strip().lower()
+        asset_class = str(item.get("asset_class") or "").strip().lower()
         key = (market, symbol, exchange_id, market_type, instrument_id)
         if key in seen:
             continue
@@ -66,6 +75,74 @@ def dedupe_symbol_results(items: Iterable[dict], limit: int) -> list:
         })
         if len(out) >= limit:
             break
+
+    _attach_catalog_asset_classes(out)
+    for row in out:
+        if not row["asset_class"]:
+            row["asset_class"] = default_asset_class_for_market(row["market"])
+    return out
+
+
+def _attach_catalog_asset_classes(rows: list) -> None:
+    """Fill a missing ``asset_class`` from the catalog row of each result (R114).
+
+    One batched read per market per call; rows that already carry a value (the
+    Crypto face selects the column) are not queried.  A DB failure leaves the rows
+    untouched so callers fall back to the market-level derivation -- search must
+    stay functional when the catalog is unreachable.
+    """
+    wanted: dict[str, set] = {}
+    for row in rows:
+        if not row["asset_class"]:
+            wanted.setdefault(row["market"], set()).add(row["symbol"])
+    if not wanted:
+        return
+
+    found: dict = {}
+    for market, symbols in wanted.items():
+        found.update(_catalog_asset_classes(market, symbols))
+    for row in rows:
+        if not row["asset_class"]:
+            row["asset_class"] = found.get((row["market"], row["symbol"]), "")
+
+
+def _catalog_asset_classes(market: str, symbols: Iterable[str]) -> dict:
+    """``asset_class`` of active catalog rows, read straight from the catalog.
+
+    The catalog is the truth the ``/api/market/assets/search`` face reports (the
+    ``qd_market_assets`` row inherits it from ``qd_market_symbols`` via
+    ``trg_market_symbols_asset``), so reading it here is what keeps both faces on
+    one asset class.  A symbol with several venue rows shares one asset class; the
+    first ordered row wins deterministically.
+    """
+    symbol_list = sorted({str(s).strip().upper() for s in symbols if str(s).strip()})
+    market = (market or "").strip()
+    if not market or not symbol_list:
+        return {}
+    placeholders = ", ".join("?" for _ in symbol_list)
+    out: dict = {}
+    try:
+        with get_db_connection() as db:
+            cur = db.cursor()
+            cur.execute(
+                f"""
+                SELECT market, symbol, asset_class
+                FROM qd_market_symbols
+                WHERE market = ? AND is_active = 1
+                  AND COALESCE(asset_class, '') <> ''
+                  AND UPPER(symbol) IN ({placeholders})
+                ORDER BY symbol ASC
+                """,
+                (market, *symbol_list),
+            )
+            rows = cur.fetchall() or []
+            cur.close()
+        for row in rows:
+            key = (str(row.get("market") or market).strip(), str(row.get("symbol") or "").strip().upper())
+            out.setdefault(key, str(row.get("asset_class") or "").strip().lower())
+    except Exception as exc:
+        logger.debug("Catalog asset_class lookup failed for %s: %s", market, exc)
+        return {}
     return out
 
 
