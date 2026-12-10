@@ -21,7 +21,30 @@ Hard rules on `main`:
 - No merge commit, no rebase, no `git reset --hard`, no `git clean -fd`, no `git push --force`.
 - If the upstream sync cannot be a fast-forward, **stop and escalate**; do not invent a merge.
 
-`upstream` is never pushed to. `origin` is the fork (`git@github.com:eedyg/QuantDinger.git`).
+`upstream` is never pushed to. `origin` is the fork.
+
+### Push identity (host alias) — environment fact
+
+The default SSH identity on this host (`~/.ssh/id_ed25519`, offered for plain `git@github.com`)
+authenticates as GitHub account **EEDY**, which has **no write access** to `eedyg/QuantDinger`.
+Reads succeed because the repository is public, so `ls-remote`/`fetch` over `git@github.com:...`
+work while every `git push` fails with:
+
+```
+ERROR: Permission to eedyg/QuantDinger.git denied to EEDY.
+```
+
+Pushes must use the SSH host alias `github.com-eedyg` (`IdentityFile ~/.ssh/id_ed25519_eedyg`,
+`IdentitiesOnly yes`, defined in `~/.ssh/config`), which authenticates as **eedyg** — the account
+that owns the fork. Therefore:
+
+```
+remote.origin.url = ssh://git@github.com-eedyg/eedyg/QuantDinger.git
+remote.upstream.url = git@github.com:OpenByteInc/QuantDinger.git   # unchanged, never pushed
+```
+
+Do not add a key, do not edit `~/.ssh/config`, do not relax `IdentitiesOnly`, and do not work
+around this with a force push. If a push is not a fast-forward, stop and escalate.
 
 ## 2. `.env` — why it is not versioned, and what it deviates
 
