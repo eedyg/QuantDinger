@@ -1,0 +1,37 @@
+# QuantDinger backend — development test runner (W1-impl-pre, R103).
+#
+# contract: 06-contract.md row "新建 Dockerfile.dev + docker-compose.dev.yml".
+# The production image bakes code into /app and ships no pytest, so the green
+# phase needs a runner that (a) has pytest, (b) reads the live working tree via
+# a runtime bind-mount, and (c) never writes into the production container.
+#
+# Hard rules honoured here:
+#   - No COPY of the source tree: source is bind-mounted at `docker run` time
+#     (`-v "$PWD/backend_api_python:/repo"`), so the image is source-independent.
+#   - No port mapping, no network dependency, no DB connection.
+#   - Aliyun PyPI index is written as a literal because the deployment `.env`
+#     is not readable by this lane; BUILD_REGION in the production Dockerfile
+#     cannot be reused here.
+#   - Pure-python test dependencies only, pinned to the same versions the W1-red
+#     runner unpacked into /tmp/w1/pylibs (pytest 9.2.0 / pluggy 1.7.0 /
+#     iniconfig 2.3.1 / packaging 26.4 / pygments 2.21.0) so red and green run
+#     on one resolver.
+FROM quantdinger-backend:local
+
+ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+
+RUN python -m pip install --no-cache-dir --timeout 180 --retries 5 \
+      --index-url "${PIP_INDEX_URL}" \
+      "pytest==9.2.0" \
+      "pluggy==1.7.0" \
+      "iniconfig==2.3.1" \
+      "packaging==26.4" \
+      "pygments==2.21.0" \
+    && python -m pip check
+
+# The production entrypoint validates /app/.env and drops privileges; a test
+# runner must not do either (it would read the deployment .env and it needs to
+# read a root-owned bind-mount). Override both.
+ENTRYPOINT []
+WORKDIR /repo
+CMD ["sleep", "infinity"]

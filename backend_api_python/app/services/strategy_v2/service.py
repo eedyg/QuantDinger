@@ -967,6 +967,15 @@ class StrategyV2BacktestService:
             "sourceControlled": True,
         }
         result["executionAssumptions"] = {
+            # 06-contract.md row 7 disclosure landing. The factory backtest lane has
+            # no equity_model in the frame, so board_lot rounding, minimum_buy,
+            # T+1, price limits, suspension, stamp duty and transfer fees are all
+            # NOT enforced (evidence V4). This key is an unconditional constant on
+            # purpose: contract row 7 lists "the disclosure key can be turned off
+            # by configuration" as an illegal transition, so it must not read env
+            # or a feature flag. A zero here is "rule absent", not "A-share rules
+            # were billed".
+            "cnTradingRules": "absent:board_lot,minimum_buy,t_plus_one,price_limit,suspension,stamp_duty,transfer_fee",
             "equityModel": "cash_equity_v1" if any("equity_model" in frame for frame in frames.values()) else None,
             "equityPriceBasis": "raw_execution_point_in_time_adjusted_signals",
             "equityDataSource": "yahoo_split_normalization_reversed",

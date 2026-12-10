@@ -69,6 +69,8 @@ _MARKET_ALIASES: Dict[str, str] = {
     "rustocks": "MOEX",
     "russianstock": "MOEX",
     "russia": "MOEX",
+    # China on-exchange ETFs, served by the external eestock service (contract 06 row 2).
+    "cnetf": "CNETF",
 }
 
 
@@ -84,7 +86,7 @@ class DataSourceFactory:
     _noise_interval_sec = _env_positive_int("LOG_DEDUPE_INTERVAL_SEC", 60)
     
     # Markets that pass through normalize_market unchanged.
-    _CANONICAL_MARKETS = ("Crypto", "Forex", "Futures", "USStock", "CNStock", "HKStock", "MOEX")
+    _CANONICAL_MARKETS = ("Crypto", "Forex", "Futures", "USStock", "CNStock", "HKStock", "MOEX", "CNETF")
 
     @classmethod
     def _log_limited(cls, level: str, key: str, message: str, *args: Any) -> None:
@@ -107,21 +109,26 @@ class DataSourceFactory:
         """
         Normalize a market category string.
 
-        IMPORTANT: empty / unknown input used to silently degrade to "Crypto",
-        which made stock symbols like TSLA quietly route to a crypto provider. We
-        keep that fallback for backward compatibility (some callers still rely
-        on it) but emit a loud WARNING so the misroute is no longer invisible.
-        Always pass a real market category from the caller.
+        Empty input returns an empty string, which makes the downstream
+        `get_source()` call raise `UnsupportedMarketError`. It used to degrade to
+        "Crypto", which made a stock/ETF symbol quietly route to a crypto
+        provider and show coin prices on an equity chart. Contract 06 row 2 lists
+        "empty/unknown key degrading to Crypto" as an illegal state transition,
+        and 04-chain L1-I1 requires one market key to bind exactly one truth
+        source, so an empty key must fail loudly instead.
+        Always pass a real market category from the caller
+        (USStock / Forex / Futures / Crypto / CNStock / HKStock / MOEX / CNETF).
         """
         if not market:
             logger.warning(
-                "DataSourceFactory.normalize_market(): empty market category — "
-                "falling back to 'Crypto'. Caller MUST supply an explicit market "
-                "(USStock / Forex / Futures / Crypto / CNStock / HKStock / MOEX). "
-                "This fallback is deprecated and will become a hard error.",
+                "DataSourceFactory.normalize_market(): empty market category (%r) — "
+                "returning '' so get_source() raises UnsupportedMarketError instead of "
+                "silently routing to 'Crypto'. Caller MUST supply an explicit market "
+                "(USStock / Forex / Futures / Crypto / CNStock / HKStock / MOEX / CNETF).",
+                market,
                 stack_info=False,
             )
-            return "Crypto"
+            return ""
         raw = str(market).strip()
         if raw in cls._CANONICAL_MARKETS:
             return raw
@@ -204,6 +211,9 @@ class DataSourceFactory:
         elif market == 'MOEX':
             from app.data_sources.moex import MOEXDataSource
             return MOEXDataSource()
+        elif market == 'CNETF':
+            from app.data_sources.eestock import EEstckDataSource
+            return EEstckDataSource()
         else:
             raise UnsupportedMarketError(market)
     

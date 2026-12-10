@@ -19,7 +19,11 @@ _MARKETS = {
     "forex": "Forex",
     "futures": "Futures",
     "moex": "MOEX",
+    # China on-exchange ETFs (contract 06 row 3); data comes from eestock.
+    "cnetf": "CNETF",
 }
+# On-exchange ETF code prefixes (contract 06 row 3: 15/16 -> SZ, 5x -> SH).
+_CNETF_PREFIXES = ("15", "16", "51", "52", "56", "58")
 _CRYPTO_MARKET_TYPES = {"spot", "swap"}
 
 
@@ -106,6 +110,12 @@ def infer_market(symbol: str) -> str:
         return "CNStock"
     if re.fullmatch(r"\d{6}", value):
         return "CNStock"
+    if re.fullmatch(r"(?:SH|SZ)?\d{6}", value) and value.lstrip("SHZ")[:2] in _CNETF_PREFIXES:
+        # Venue-prefixed ETF codes (e.g. SZ159776) resolve to the ETF market.
+        # Bare 6-digit codes are already answered by the rule above, so the
+        # upstream ``:107`` six-digit default inference stays untouched
+        # (contract 06 row 3 illegal-transition column).
+        return "CNETF"
     if re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,14}", value):
         return "USStock"
     return ""

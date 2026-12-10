@@ -26,6 +26,7 @@ MARKET_ORDER = [
     "Forex",
     "Futures",
     "MOEX",
+    "CNETF",
 ]
 
 _RUNTIME_ENV_CACHE: Dict[str, str] = {}
@@ -204,6 +205,28 @@ MARKET_MODULES: Dict[str, MarketModule] = {
         base_currency="RUB",
         features=["research", "paper"],
         data_requirements=[],
+        supports={"spot": True, "swap": False, "short": False, "session": "exchange-hours"},
+    ),
+    # China on-exchange ETFs served by the external eestock service.
+    # contract 06 row 4. asset_class="etf" is the cost-convention anchor
+    # (04-chain L4-I1); research/backtest/paper only — no live execution face.
+    "CNETF": MarketModule(
+        key="CNETF",
+        label="China On-Exchange ETFs",
+        description="Mainland China on-exchange ETFs via the external eestock service (research & backtest & paper).",
+        asset_class="etf",
+        symbol_hint="159776",
+        base_currency="CNY",
+        features=["research", "backtest", "paper"],
+        data_requirements=[
+            DataRequirement(
+                key="eestock",
+                label="eestock K-line service",
+                setting_keys=["EESTOCK_BASE_URL", "EESTOCK_TIMEOUT_SECS", "EESTOCK_MAX_PAGES", "EESTOCK_VOLUME_UNIT"],
+                required=True,
+                purpose="quotes and OHLCV",
+            ),
+        ],
         supports={"spot": True, "swap": False, "short": False, "session": "exchange-hours"},
     ),
 }
