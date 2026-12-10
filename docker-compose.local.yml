@@ -35,10 +35,26 @@ services:
       # `redis-jobs` + `celery-backtest-worker` are not prunable in tier A.
       # Restated as a guard at the same value as docker-compose.ghcr.yml.
       - CELERY_TASKS_ENABLED=true
+      # Wave W2-impl, contract 06 row 6 + debt ledger R100: the CN market switch
+      # was never passed through to the backend container, so the measured runtime
+      # answer was `is_market_visible('CNStock') = False` / `hidden=['CNStock']`.
+      # `.env` alone is not a receipt (06 row 6 illegal-judgement column).
+      - SHOW_CN_STOCK=${SHOW_CN_STOCK:-true}
+      # Debt ledger R109: `EESTOCK_BASE_URL` existed only in `.env.example`. The
+      # default is the *measured* LAN address of eestock (contract §11.1: host
+      # facts must be measured, `ip -4 addr` gives enp10s0 = 192.168.50.100/24).
+      - EESTOCK_BASE_URL=${EESTOCK_BASE_URL:-http://192.168.50.100:8081}
   celery-backtest-worker:
     pull_policy: missing
+    environment:
+      # Evidence V2 / debt ledger R98: same image, but the API container has
+      # `TZ=Asia/Shanghai` while the celery workers had no TZ (`/etc/localtime ->
+      # Etc/UTC`), so one naive date string parsed 28800s apart on the two sides.
+      - TZ=${TZ:-Asia/Shanghai}
   celery-beat:
     pull_policy: missing
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
   frontend:
     pull_policy: missing
   mobile:
