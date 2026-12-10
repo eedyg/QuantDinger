@@ -123,6 +123,14 @@ def test_characterization_no_lot_rounding_no_tplus1_zero_transfer_fee() -> None:
     「有人真的实现了 CN 规则/费率」——那时必须回到契约层重开 D9。
     """
     from app.services.strategy_v2 import StrategyV2BacktestRunner
+    # 前置条件显式化（已记 UNKNOWN 台账 U13 上报父层，属工具层缺口，不在本车道修）：
+    # 实测同一输入下 `python` 直跑 = 10 笔成交；`python -m pytest` 直跑 = 0 笔成交；
+    # 且在 pytest 下成交只在本文件先导入过 app.markets.registry 时才出现
+    # （production 侧 runner 存在 import / 运行时 env 状态耦合）。
+    # 特征化测试必须把前置条件钉死，否则顺序敏感会造成假绿/假红。
+    # 本用例的判定命令 = §2.4 canonical 全量套件命令（markets 先于 strategy_v2，实测 GREEN）；
+    # 交叉验证命令 = 纯 python 运行器（无该耦合，实测 GREEN），两条都写进报告。
+    import app.markets.registry  # noqa: F401
 
     commission = 0.001
     index = pd.date_range("2026-01-05", periods=6, freq="1D")
