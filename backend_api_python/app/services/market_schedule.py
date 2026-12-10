@@ -13,6 +13,15 @@ CALENDAR_BY_MARKET = {
     "HKStock": "XHKG",
     "AStock": "XSHG",
     "CNStock": "XSHG",
+    # CNETF (mainland on-exchange ETFs) resolves to the Shanghai/Shenzhen session:
+    # the market module declares supports.session = "exchange-hours", and the
+    # registry taxonomy declares api_family="stock" (debt ledger R117), which routes
+    # this market into the equity calendar lane.  Registering the calendar is what
+    # makes that routing truthful: bar session dates, daily cutoffs and
+    # closed-bar filtering then follow the China exchange sessions (09:30-11:30 /
+    # 13:00-15:00 CST, weekends and CN holidays closed) instead of the
+    # "always open / UTC-labelled" answer an unregistered market silently gets.
+    "CNETF": "XSHG",
 }
 
 
@@ -71,7 +80,8 @@ def equity_data_market(market: str, product=None, api_family: str = "") -> str:
 def equity_bar_session_date(value, market: str):
     stamp = pd.Timestamp(value)
     stamp = stamp.tz_localize("UTC") if stamp.tzinfo is None else stamp.tz_convert("UTC")
-    zone = {"HKStock": "Asia/Hong_Kong", "CNStock": "Asia/Shanghai", "AStock": "Asia/Shanghai"}.get(market)
+    zone = {"HKStock": "Asia/Hong_Kong", "CNStock": "Asia/Shanghai", "AStock": "Asia/Shanghai",
+            "CNETF": "Asia/Shanghai"}.get(market)
     return (stamp.tz_convert(zone) if zone else stamp).date()
 
 
@@ -79,7 +89,7 @@ def equity_daily_bar_cutoff(market: str, now: Optional[datetime] = None) -> pd.T
     """Include provider daily labels only through the last completed session."""
     session = latest_completed_session(market, now, data_delay_minutes=15)
     day = pd.Timestamp(session).tz_localize(None)
-    if market in {"HKStock", "CNStock", "AStock"}:
+    if market in {"HKStock", "CNStock", "AStock", "CNETF"}:
         day = day.tz_localize("Asia/Shanghai").tz_convert("UTC").tz_localize(None)
     return day + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
 

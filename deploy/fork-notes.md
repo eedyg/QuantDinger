@@ -176,3 +176,67 @@ sudo docker exec --env DATABASE_URL="postgresql://quantdinger:<pw>@postgres:5432
 
 Idempotent by design (`ON CONFLICT … DO UPDATE`), and it fails loudly instead of inventing
 metadata when eestock is unreachable, a code is not registered, or `type` is unmapped.
+
+## 6. Wave W5 — e2e dependency lock and reproduction (debt ledger R115)
+
+`web/package-lock.json` is ignored by the repository `.gitignore` (line 78), so a fresh
+machine cannot `npm ci`. The lock strategy is therefore **exact pins in the tracked
+`web/package.json`** plus this reproduction recipe. `node_modules/` stays out of the repo
+(`.gitignore` line 74), and the ignore policy itself is not touched.
+
+### 6.1 What is pinned
+
+| Package | Pinned | Note |
+|---|---|---|
+| `@playwright/test` | `1.56.1` (no `^`, no `~`) | `web/package.json` `devDependencies` |
+
+The resolved tree is four packages, all exact, so an unpinned `npm install` has nothing to
+float: `@playwright/test@1.56.1` → `playwright@1.56.1` (exact dependency of the former) →
+`playwright-core@1.56.1` (exact) plus the optional `fsevents@2.3.2`. Record the npm
+`integrity` of the direct dependency when re-baselining (from the generated lock):
+
+```
+@playwright/test 1.56.1  sha512-vSMYtL/zOcFpvJCW71Q/OEGQb7KYBPAdKh35WNSkaZA75JlAO8ED8UN6GUNTm3drWomcbcqRPFqQbLae8yBTdg==
+```
+
+The pin is enforced by a test, not by a comment:
+`backend_api_python/tests/unit/web_e2e/test_e2e_dependency_pins.py` (runs on the host; the
+canonical container runner mounts only `backend_api_python`, so it reports an explicit
+`未运行: 仓库根不可见` skip there).
+
+### 6.2 Install (fresh machine)
+
+```
+cd web
+npm install --save-exact --no-audit --no-fund      # exact pins -> deterministic tree
+npm ls @playwright/test                            # expect: `-- @playwright/test@1.56.1`, no "invalid"
+npx playwright install chromium                    # browser binary into the playwright cache
+```
+
+`--save-exact` keeps any future dependency edit exact; `npm ls` is the observed check that
+the installed version equals the pinned version (the guard test asserts the same).
+
+### 6.3 Run the e2e specs
+
+`web/playwright.config.ts` requires `E2E_EVIDENCE_DIR` and has **no in-repo default**
+(contract 06 row 9: evidence must land in an untracked directory, never in the repo).
+Credentials come from the untracked mode-`0600` file created by the W3 provisioning step
+and are injected as environment variables only — never into a spec, a report, an evidence
+file, or a commit (W3/W4/W5 kept a zero-leak streak).
+
+```
+E2E_EVIDENCE_DIR=/home/eestock/workspace/research/qd-deploy-evidence/w5/e2e \
+QD_WEB_BASE_URL=http://127.0.0.1:8888 \
+QD_API_BASE_URL=http://127.0.0.1:5000 \
+EESTOCK_BASE_URL=http://192.168.50.100:8081 \
+QD_E2E_USERNAME="$(sed -n 's/^QD_E2E_USERNAME=//p' /home/eestock/workspace/research/qd-deploy-evidence/w3/.e2e-creds)" \
+QD_E2E_PASSWORD="$(sed -n 's/^QD_E2E_PASSWORD=//p' /home/eestock/workspace/research/qd-deploy-evidence/w3/.e2e-creds)" \
+  npx playwright test --reporter=list
+# expected: 3 passed, 0 skipped, real chromium
+```
+
+Evidence written by that run (all untracked): `$E2E_EVIDENCE_DIR/e2e-results.json`
+(`{"expected":3,"skipped":0,"unexpected":0,"flaky":0}`), `playwright-output/`, and the
+screenshots/alignment JSONs the spec writes. The account is the minimal-privilege viewer
+created by the official service path (debt ledger R113: HTTP and rendering acceptance must
+use a real `POST /api/auth/login` session, never a minted token).

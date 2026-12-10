@@ -210,6 +210,16 @@ MARKET_MODULES: Dict[str, MarketModule] = {
     # China on-exchange ETFs served by the external eestock service.
     # contract 06 row 4. asset_class="etf" is the cost-convention anchor
     # (04-chain L4-I1); research/backtest/paper only — no live execution face.
+    #
+    # The declared product taxonomy (debt ledger R117) is the truth source for the
+    # three columns the search faces publish.  ``api_family="stock"`` is the
+    # repo-established equity family (consumers match it exactly: `stock` /
+    # `spot` / `swap` / `reality`; documented in
+    # docs/trading/STRATEGY_DEV_GUIDE.md as ``equity / direct_equity / stock``).
+    # ``spot`` is the crypto-venue market-data/order family: leaving it here would
+    # route CNETF to the crypto execution lane the moment ADR-038 opens.
+    # ``eestock`` was rejected (a vendor name inside an API-family vocabulary) and
+    # ``cnetf`` was rejected (identical to ``product_type`` = redundant field).
     "CNETF": MarketModule(
         key="CNETF",
         label="China On-Exchange ETFs",
@@ -218,6 +228,8 @@ MARKET_MODULES: Dict[str, MarketModule] = {
         symbol_hint="159776",
         base_currency="CNY",
         features=["research", "backtest", "paper"],
+        product_type="cnetf",
+        api_family="stock",
         data_requirements=[
             DataRequirement(
                 key="eestock",
@@ -302,6 +314,30 @@ def default_asset_class_for_market(market: str) -> str:
     module = MARKET_MODULES.get(key)
     declared = str(getattr(module, "asset_class", "") or "").strip().lower()
     return declared or LEGACY_ASSET_CLASS_FALLBACK
+
+
+#: Legacy ``(product_type, api_family)`` of every pre-CNETF market (debt ledger R117).
+#: Measured on the production catalogue (W5 step 1-D): all 22 180 pre-CNETF rows are
+#: ``crypto|spot``.  Promoting that literal to a "derived" value is deliberately not
+#: done — the W4 dispatch and the R117 dispatch both pin "other markets' default
+#: behaviour unchanged, byte for byte", so the seven markets keep the legacy answer
+#: by declaring nothing (empty) and landing on this tuple.
+LEGACY_PRODUCT_TAXONOMY = ("crypto", "spot")
+
+
+def declared_product_taxonomy_for_market(market: str) -> tuple:
+    """Registry-declared ``(product_type, api_family)`` of a market, ``("", "")`` when undeclared.
+
+    Declaring a taxonomy changes the default branch of every surface that resolves
+    through it, so only markets that must not inherit the crypto/spot seed default
+    declare one (today: CNETF).  Callers resolve ``("", "")`` to
+    ``LEGACY_PRODUCT_TAXONOMY`` (or their own market-type fallback), which keeps the
+    seven pre-CNETF markets byte-identical (debt ledger R117, W5 dispatch 铁律 4).
+    """
+    module = MARKET_MODULES.get((market or "").strip())
+    product_type = str(getattr(module, "product_type", "") or "").strip().lower()
+    api_family = str(getattr(module, "api_family", "") or "").strip().lower()
+    return product_type, api_family
 
 
 def _setting_configured(env: Mapping[str, str], key: str) -> bool:

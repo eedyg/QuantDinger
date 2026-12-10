@@ -19,6 +19,7 @@ import requests
 import urllib3
 
 from app.data_sources.tencent import normalize_hk_code
+from app.markets.registry import MARKET_MODULES
 from app.services.market.instrument_products import classify_instrument_product
 from app.services.symbol_name import normalize_crypto_symbol
 from app.utils.db import get_db_connection
@@ -912,12 +913,70 @@ def _retire_equity_snapshot(cur, rows):
     cur.execute(f"UPDATE qd_market_symbols SET is_active = 0 WHERE {clause}", params)
 
 
+def _default_asset_class(market: str) -> str:
+    """Asset class of a row that carries none (debt ledger R116, third derivation point).
+
+    The value is the market module's declared ``asset_class`` from
+    ``app.markets.registry`` (contract 06 row 4 = the taxonomy truth source); the
+    pre-existing answer survives verbatim for every registered pre-CNETF market
+    (Crypto ``crypto`` / Forex ``forex`` / Futures ``futures`` / CNStock, HKStock,
+    USStock, MOEX ``equity``) and for unknown markets.  CNETF therefore resolves to
+    ``etf`` and can no longer be silently downgraded to ``equity`` by a master-data
+    sync.  No asset-class literal is written in this module (W5 dispatch: 「从目录行/
+    注册表取，禁硬编码字面量绕过真源」).
+    """
+    key = str(market or "").strip()
+    module = MARKET_MODULES.get(key)
+    declared = str(getattr(module, "asset_class", "") or "").strip().lower()
+    return declared or "equity"
+
+
+#: Markets whose ``qd_market_symbols`` rows belong to a dedicated writer, so the
+#: generic symbol-master lane must never touch them (contract 06 row 5: the CNETF
+#: catalogue is written by ``scripts/sync_cnetf_symbols.py`` from the eestock
+#: catalogue; a route handler / generic sync writing it is governance-forbidden).
+#: Without this guard a CN master sync would overwrite the eestock-derived row with
+#: its own defaults (debt ledger R116: silent `etf` -> `equity` downgrade).
+CATALOGUE_OWNED_MARKETS = frozenset({"CNETF"})
+
+
+def partition_catalogue_owned_rows(rows: Sequence[SymbolMasterRow]) -> tuple:
+    """Split ``(writable_rows, catalogue_owned_rows)`` for the generic write path.
+
+    Exposed (not inlined) so the guard is unit-testable and its counts observable
+    (父层 W5 裁决 4: 「跳过 + 计数/日志」).
+    """
+    writable = [row for row in rows if str(getattr(row, "market", "") or "").strip() not in CATALOGUE_OWNED_MARKETS]
+    owned = [row for row in rows if str(getattr(row, "market", "") or "").strip() in CATALOGUE_OWNED_MARKETS]
+    return writable, owned
+
+
 def upsert_symbol_master(rows: Sequence[SymbolMasterRow]) -> int:
-    """Upsert rows while preserving curated hot flags and sort order."""
+    """Upsert rows while preserving curated hot flags and sort order.
+
+    Rows of catalogue-owned markets (CNETF) are skipped and counted, never written
+    (debt ledger R116); the returned count excludes them.
+    """
     if not rows:
         if isinstance(rows, EquitySymbolSnapshot):
             raise ValueError("Empty equity directory; preserving existing catalog")
         return 0
+    owned = partition_catalogue_owned_rows(rows)[1]
+    if owned:
+        # Only rebuild the container when something is actually removed: an
+        # `EquitySymbolSnapshot` carries the scope used by `_retire_equity_snapshot`,
+        # so the identity of an untouched batch must survive (HKStock/USStock
+        # directory retirement stays exactly as before for legacy markets).
+        markets = sorted({str(row.market) for row in owned})
+        logger.info(
+            "symbol master sync skipped %d catalogue-owned rows (markets=%s): their catalogue is "
+            "written by its dedicated sync (contract 06 row 5), preserving the eestock-derived taxonomy",
+            len(owned),
+            ",".join(markets),
+        )
+        rows = [row for row in rows if str(getattr(row, "market", "") or "").strip() not in CATALOGUE_OWNED_MARKETS]
+        if not rows:
+            return 0
     with get_db_connection() as db:
         cur = db.cursor()
         _retire_equity_snapshot(cur, rows)
@@ -976,14 +1035,6 @@ def upsert_symbol_master(rows: Sequence[SymbolMasterRow]) -> int:
         db.commit()
         cur.close()
         return count
-
-
-def _default_asset_class(market: str) -> str:
-    return {
-        "Crypto": "crypto",
-        "Forex": "forex",
-        "Futures": "futures",
-    }.get(str(market or ""), "equity")
 
 
 def sync_symbol_master(markets: Optional[Sequence[str]] = None) -> Dict[str, Dict[str, object]]:

@@ -26,11 +26,16 @@ from app.data_sources.tencent import normalize_cn_code, normalize_hk_code
 logger = get_logger(__name__)
 
 
-# Markets allowed in the seed cache. Mirrors VALID_MARKETS in routes/market.py.
+# Markets allowed in the seed cache. Mirrors VALID_MARKETS in
+# app/services/market/watchlist.py (the market registration point every lane
+# guards on; debt ledger R112). CNETF is registered here as the eighth market
+# (debt ledger R116): without it every CNETF name observation, `qd_market_assets`
+# name backfill and alias is dropped silently, so a catalogue row the user can
+# find by code can never be found by name.
 # Kept here as a local constant to avoid importing a routes module from a
 # service module (circular-import hazard).
 _CACHEABLE_MARKETS = frozenset({
-    'Crypto', 'USStock', 'CNStock', 'HKStock', 'Forex', 'Futures', 'MOEX',
+    'Crypto', 'USStock', 'CNStock', 'HKStock', 'Forex', 'Futures', 'MOEX', 'CNETF',
 })
 
 

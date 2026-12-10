@@ -20,6 +20,16 @@ a source type into a QuantDinger asset class — the value is **derived per row 
 the live response**, never a per-symbol constant. The W2-red test re-runs the script
 against the same code with `type=stock` and requires `asset_class` to follow it.
 
+Source of truth for `product_type` / `api_family`: the market module declaration in
+`app/markets/registry.py` (contract 06 row 4 = the taxonomy truth source, debt
+ledger R117).  The W2 version of this script wrote the literals `'cnetf'`/`'spot'`
+into the VALUES clause; `spot` is the crypto-venue market-data/order family, so the
+catalogue row — and every face that reads it (`/api/market/assets/search`, the asset
+`capabilities` contexts) — published CNETF as a crypto spot product (debt ledger
+R117).  Both columns are now read from the registry declaration, and a missing
+declaration is an explicit failure (the script refuses to invent taxonomy, exactly
+like it refuses to invent `asset_class`).
+
 Failure posture (父层铁律: eestock 不可达必须显式失败):
   - unreachable eestock / non-200 / undecodable payload  -> non-zero exit, no writes
   - requested code absent from the catalogue             -> non-zero exit, no writes
@@ -43,6 +53,7 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 from typing import Any, Dict, List, Sequence, Tuple
 from urllib.parse import unquote, urlparse
 
@@ -185,7 +196,7 @@ INSERT INTO qd_market_symbols (
     underlying_market, underlying_symbol, is_active, metadata_updated_at
 ) VALUES (
     %(market)s, %(symbol)s, %(name)s, %(exchange)s, 'spot', '',
-    'CNY', 'CNY', %(asset_class)s, 'cnetf', 'spot',
+    'CNY', 'CNY', %(asset_class)s, %(product_type)s, %(api_family)s,
     '', '', 1, NOW()
 )
 ON CONFLICT (market, symbol, exchange, market_type, instrument_id) DO UPDATE SET
@@ -200,8 +211,31 @@ ON CONFLICT (market, symbol, exchange, market_type, instrument_id) DO UPDATE SET
 """
 
 
+def product_taxonomy_of_market(market: str = MARKET) -> Tuple[str, str]:
+    """`(product_type, api_family)` declared by the market module (registry = truth source).
+
+    Debt ledger R117: this script must not write taxonomy literals.  A market with no
+    declaration fails loudly (same posture as a missing eestock `type`).
+    """
+    backend_root = Path(__file__).resolve().parents[1]
+    if str(backend_root) not in sys.path:
+        sys.path.insert(0, str(backend_root))
+    try:
+        from app.markets.registry import declared_product_taxonomy_for_market
+    except Exception as exc:  # pragma: no cover - import environment problem
+        raise SeedError(f"cannot import app.markets.registry from {backend_root}: {exc}") from exc
+    product_type, api_family = declared_product_taxonomy_for_market(market)
+    if not product_type or not api_family:
+        raise SeedError(
+            f"market module {market!r} declares no (product_type, api_family); "
+            "refusing to invent taxonomy (06 row 4: registry is the taxonomy truth source, R117)"
+        )
+    return product_type, api_family
+
+
 def plan_rows(rows: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Turn catalogue rows into `qd_market_symbols` parameters (source-derived fields)."""
+    product_type, api_family = product_taxonomy_of_market()
     planned: List[Dict[str, Any]] = []
     for code, row in rows.items():
         if not _CODE_RE.match(code):
@@ -213,6 +247,8 @@ def plan_rows(rows: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
                 "name": str(row.get("name") or "")[:255],
                 "exchange": exchange_of(code),
                 "asset_class": asset_class_of(row, code),
+                "product_type": product_type,
+                "api_family": api_family,
             }
         )
     return planned

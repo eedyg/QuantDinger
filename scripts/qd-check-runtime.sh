@@ -24,6 +24,12 @@
 #     （06 行4 非法跃迁列：未登记 `_KNOWN_MARKETS` 却宣称可见 = 非法）
 #   5 backend_eestock_base_url_resolvable backend 容器 env 内 `EESTOCK_BASE_URL` 必须存在且可解析
 #     （http/https + 非空 host，R109）
+#   6 cnetf_catalogue_taxonomy_matches_registry  W5 门禁升级（父层裁决 2）：目录行
+#     `qd_market_symbols` 里 CNETF 的 taxonomy 三元组 `(asset_class, product_type, api_family)`
+#     必须**逐字等于**注册表声明（契约 06 行4 = taxonomy 真源）。债账 R117 的病根 =
+#     “目录写入口写字面量 + 搜索面默认兜底” ⇒ 本条把这类漂移变成可观测的 FAIL，以后
+#     “注册表 vs 目录”不需要再仲裁。读 = 只读 SELECT（零写、零 DDL）；
+#     exec 走 `--user 10001`（生产容器 exec 铁律）。
 #
 # 只读探测纪律（父层铁律3）: 只用 `docker inspect` 读 env、`docker exec ... python -c` 读运行时
 # 事实；禁写 /app、禁 compose up/down/restart、禁 volume 操作、禁读 `.env`。
@@ -41,6 +47,8 @@ readonly EXPECTED_TZ_OFFSET="${QD_EXPECTED_TZ_OFFSET:-8:00:00}"
 readonly APP_DIR="${QD_APP_DIR:-/app}"
 readonly BACKEND_CONTAINER="${QD_BACKEND_CONTAINER:-quantdinger-backend}"
 readonly CELERY_CONTAINERS="${QD_CELERY_CONTAINERS:-quantdinger-celery-backtest-worker quantdinger-celery-beat}"
+# 生产容器 exec 用户（铁律：生产容器 exec 必须 --user 10001；rootfs 只读 ⇒ 禁 docker cp）
+readonly PROBE_USER="${QD_PROBE_USER:-10001}"
 
 pass_n=0
 fail_n=0
@@ -85,9 +93,10 @@ env_value() {
 }
 
 exec_probe() {
-  # $1=容器 $2=workdir(可空) $3=python 源码；stdout 单行结果
-  local container="$1" workdir="$2" source="$3"
+  # $1=容器 $2=workdir(可空) $3=python 源码 $4=容器内用户(可空，例 10001)
+  local container="$1" workdir="$2" source="$3" user="${4:-}"
   local args=(exec)
+  if [ -n "$user" ]; then args+=(--user "$user"); fi
   if [ -n "$workdir" ]; then args+=(-w "$workdir"); fi
   if [ -n "${QD_APP_DIR:-}" ]; then args+=(-e "QD_APP_DIR=$QD_APP_DIR"); fi
   docker_cmd "${args[@]}" "$container" python -c "$source" 2>&1
@@ -118,6 +127,39 @@ value = os.environ.get("EESTOCK_BASE_URL", "")
 parsed = urlparse(value)
 valid = bool(parsed.scheme in ("http", "https") and parsed.netloc)
 print("value=%s valid=%s" % (value or "<absent>", valid))'
+
+# 目录写入口 vs 注册表（R117 门禁升级；只读 SELECT，零写零 DDL）
+PROBE_CATALOGUE_TAXONOMY='
+import app.markets.registry as reg
+from app.utils.db import get_db_connection
+
+market = "CNETF"
+module = reg.MARKET_MODULES.get(market)
+expected = tuple(
+    str(getattr(module, field, "") or "").strip().lower()
+    for field in ("asset_class", "product_type", "api_family")
+)
+with get_db_connection() as db:
+    cur = db.cursor()
+    cur.execute(
+        "SELECT asset_class, product_type, api_family, count(*) AS n FROM qd_market_symbols"
+        " WHERE market = ? AND is_active = 1 GROUP BY 1, 2, 3 ORDER BY 1, 2, 3",
+        (market,),
+    )
+    rows = [dict(row) for row in (cur.fetchall() or [])]
+    cur.close()
+observed = [
+    (
+        str(row.get("asset_class") or "").lower(),
+        str(row.get("product_type") or "").lower(),
+        str(row.get("api_family") or "").lower(),
+        int(row.get("n") or 0),
+    )
+    for row in rows
+]
+distinct = sorted({triplet[:3] for triplet in observed})
+match = len(distinct) == 1 and distinct[0] == expected
+print("expected=%s observed=%s taxonomy_match=%s" % (expected, observed, match))'
 
 # --------------------------------------------------------------------------- #
 # 断言 1: celery 容器 TZ
@@ -219,7 +261,25 @@ check_backend_eestock_base_url() {
 }
 
 # --------------------------------------------------------------------------- #
-say "# qd-check-runtime.sh — contract 06 行6 / 债账 R100 + R109（判据 = 容器实测，禁以 .env 写了就当生效）"
+# 断言 6: CNETF 目录行 taxonomy 三元组 == 注册表声明（R117 门禁升级）
+# --------------------------------------------------------------------------- #
+check_cnetf_catalogue_taxonomy() {
+  local name=cnetf_catalogue_taxonomy_matches_registry
+  if ! container_running "$BACKEND_CONTAINER"; then
+    record_fail "$name" "observed: container_not_found/running=false expected: CNETF 目录行三元组 = 注册表声明"
+    return
+  fi
+  local probe
+  probe="$(exec_probe "$BACKEND_CONTAINER" "$APP_DIR" "$PROBE_CATALOGUE_TAXONOMY" "$PROBE_USER")"
+  if printf '%s' "$probe" | grep -q "taxonomy_match=True"; then
+    record_pass "$name" "$probe"
+  else
+    record_fail "$name" "$probe expected: taxonomy_match=True — 目录行的 (asset_class, product_type, api_family) 必须逐字等于 app.markets.registry 的 CNETF 声明（契约 06 行4 = 真源；债账 R117：目录写入口禁写字面量）"
+  fi
+}
+
+# --------------------------------------------------------------------------- #
+say "# qd-check-runtime.sh — contract 06 行6 / 债账 R100 + R109 + R117（判据 = 容器实测，禁以 .env 写了就当生效）"
 say "# host=$(printf '%s' "$(hostname || echo unknown)")  utc_now=$(date -u '+%Y-%m-%dT%H:%M:%SZ')  docker='${DOCKER[*]}'"
 
 for container in $CELERY_CONTAINERS; do
@@ -229,6 +289,7 @@ check_backend_show_cn_stock
 check_backend_cnstock_visible
 check_cnetf_registry_visible
 check_backend_eestock_base_url
+check_cnetf_catalogue_taxonomy
 
 total=$((pass_n + fail_n))
 say "SUMMARY total=${total} pass=${pass_n} fail=${fail_n}"

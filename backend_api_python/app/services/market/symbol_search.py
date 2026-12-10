@@ -18,7 +18,11 @@ from app.services.market_context import (
     normalize_market_type,
     SUPPORTED_CRYPTO_EXCHANGE_IDS,
 )
-from app.markets.registry import default_asset_class_for_market
+from app.markets.registry import (
+    LEGACY_PRODUCT_TAXONOMY,
+    declared_product_taxonomy_for_market,
+    default_asset_class_for_market,
+)
 from app.utils.cache import CacheManager
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
@@ -34,12 +38,21 @@ CRYPTO_EXCHANGE_FALLBACK_ORDER = ("binance", "bitget", "bybit", "okx", "gate", "
 def dedupe_symbol_results(items: Iterable[dict], limit: int) -> list:
     """Normalize, dedupe, and limit symbol search results.
 
-    ``asset_class`` is never invented here (debt ledger R114): the row's own value
-    wins, then the catalog row in ``qd_market_symbols`` -- the same column the
-    ``/api/market/assets/search`` face reports, so the two faces cannot disagree --
-    then the market module's declared asset class from ``app.markets.registry``.
-    The historical ``crypto`` default survives as the last resort for markets the
-    registry does not classify for this face (and for every pre-CNETF market).
+    The product taxonomy ``(asset_class, product_type, api_family)`` is never
+    invented here (debt ledgers R114 and R117).  Resolution order, per column:
+    the row's own value, then the catalog row in ``qd_market_symbols`` — the same
+    columns the ``/api/market/assets/search`` face reports, so the two faces cannot
+    disagree — then the market module's declaration in ``app.markets.registry``,
+    then the historical default.  The historical defaults (``crypto`` for
+    ``asset_class``/``product_type``, ``market_type or 'spot'`` for ``api_family``)
+    stay byte-for-byte in force for every market that does not declare a taxonomy,
+    which is all seven pre-CNETF markets (W5 dispatch 铁律 4).
+
+    Why ``api_family`` matters beyond cosmetics: ``spot`` is the crypto-venue
+    market-data/order family, and the live-trading consumers match ``api_family``
+    by exact string (``stock`` / ``spot`` / ``swap`` / ``reality``).  A CNETF row
+    reported as ``spot`` is a symbol the moment ADR-038 opens that routes to the
+    crypto execution lane (debt ledger R117).
     """
     out = []
     seen = set()
@@ -54,6 +67,8 @@ def dedupe_symbol_results(items: Iterable[dict], limit: int) -> list:
         instrument_id = str(item.get("instrument_id") or item.get("instrumentId") or "").strip()
         settle_currency = str(item.get("settle_currency") or item.get("settleCurrency") or "").strip().upper()
         asset_class = str(item.get("asset_class") or "").strip().lower()
+        product_type = str(item.get("product_type") or "").strip().lower()
+        api_family = str(item.get("api_family") or "").strip().lower()
         key = (market, symbol, exchange_id, market_type, instrument_id)
         if key in seen:
             continue
@@ -67,8 +82,10 @@ def dedupe_symbol_results(items: Iterable[dict], limit: int) -> list:
             "instrument_id": instrument_id,
             "settle_currency": settle_currency,
             "asset_class": asset_class,
-            "product_type": str(item.get("product_type") or "crypto").strip().lower(),
-            "api_family": str(item.get("api_family") or market_type or "spot").strip().lower(),
+            # Empty here means "the row carries no taxonomy"; resolved below from
+            # the catalog row, then the registry, then the legacy default.
+            "product_type": product_type,
+            "api_family": api_family,
             "underlying_market": str(item.get("underlying_market") or "").strip(),
             "underlying_symbol": str(item.get("underlying_symbol") or "").strip().upper(),
             "product_meta": _json_object(item.get("product_meta")),
@@ -76,44 +93,53 @@ def dedupe_symbol_results(items: Iterable[dict], limit: int) -> list:
         if len(out) >= limit:
             break
 
-    _attach_catalog_asset_classes(out)
+    _attach_catalog_taxonomy(out)
     for row in out:
+        declared_product_type, declared_api_family = declared_product_taxonomy_for_market(row["market"])
         if not row["asset_class"]:
             row["asset_class"] = default_asset_class_for_market(row["market"])
+        if not row["product_type"]:
+            row["product_type"] = declared_product_type or LEGACY_PRODUCT_TAXONOMY[0]
+        if not row["api_family"]:
+            row["api_family"] = declared_api_family or row["market_type"] or LEGACY_PRODUCT_TAXONOMY[1]
     return out
 
 
-def _attach_catalog_asset_classes(rows: list) -> None:
-    """Fill a missing ``asset_class`` from the catalog row of each result (R114).
+def _attach_catalog_taxonomy(rows: list) -> None:
+    """Fill missing taxonomy columns from the catalog row of each result (R114 / R117).
 
     One batched read per market per call; rows that already carry a value (the
-    Crypto face selects the column) are not queried.  A DB failure leaves the rows
-    untouched so callers fall back to the market-level derivation -- search must
-    stay functional when the catalog is unreachable.
+    Crypto face selects all three columns) are not queried.  A DB failure leaves the
+    rows untouched so callers fall back to the market-level derivation — search must
+    stay functional when the catalog is unreachable.  Missing columns are tolerated
+    (read with ``.get``) so partial catalog readers keep working.
     """
     wanted: dict[str, set] = {}
     for row in rows:
-        if not row["asset_class"]:
+        if not (row["asset_class"] and row["product_type"] and row["api_family"]):
             wanted.setdefault(row["market"], set()).add(row["symbol"])
     if not wanted:
         return
 
     found: dict = {}
     for market, symbols in wanted.items():
-        found.update(_catalog_asset_classes(market, symbols))
+        found.update(_catalog_taxonomy(market, symbols))
     for row in rows:
-        if not row["asset_class"]:
-            row["asset_class"] = found.get((row["market"], row["symbol"]), "")
+        catalog = found.get((row["market"], row["symbol"])) or {}
+        for column in ("asset_class", "product_type", "api_family"):
+            if not row[column]:
+                row[column] = str(catalog.get(column) or "").strip().lower()
 
 
-def _catalog_asset_classes(market: str, symbols: Iterable[str]) -> dict:
-    """``asset_class`` of active catalog rows, read straight from the catalog.
+def _catalog_taxonomy(market: str, symbols: Iterable[str]) -> dict:
+    """Taxonomy of active catalog rows, read straight from the catalog.
 
     The catalog is the truth the ``/api/market/assets/search`` face reports (the
-    ``qd_market_assets`` row inherits it from ``qd_market_symbols`` via
-    ``trg_market_symbols_asset``), so reading it here is what keeps both faces on
-    one asset class.  A symbol with several venue rows shares one asset class; the
-    first ordered row wins deterministically.
+    ``qd_market_assets`` row inherits ``asset_class``/``product_type`` from
+    ``qd_market_symbols`` via ``trg_market_symbols_asset``, and its product rows
+    carry ``api_family``), so reading it here is what keeps both faces on one
+    taxonomy.  A symbol with several venue rows shares one taxonomy; the first
+    ordered row wins deterministically.
     """
     symbol_list = sorted({str(s).strip().upper() for s in symbols if str(s).strip()})
     market = (market or "").strip()
@@ -126,10 +152,9 @@ def _catalog_asset_classes(market: str, symbols: Iterable[str]) -> dict:
             cur = db.cursor()
             cur.execute(
                 f"""
-                SELECT market, symbol, asset_class
+                SELECT market, symbol, asset_class, product_type, api_family
                 FROM qd_market_symbols
                 WHERE market = ? AND is_active = 1
-                  AND COALESCE(asset_class, '') <> ''
                   AND UPPER(symbol) IN ({placeholders})
                 ORDER BY symbol ASC
                 """,
@@ -139,9 +164,13 @@ def _catalog_asset_classes(market: str, symbols: Iterable[str]) -> dict:
             cur.close()
         for row in rows:
             key = (str(row.get("market") or market).strip(), str(row.get("symbol") or "").strip().upper())
-            out.setdefault(key, str(row.get("asset_class") or "").strip().lower())
+            taxonomy = out.setdefault(key, {"asset_class": "", "product_type": "", "api_family": ""})
+            for column in ("asset_class", "product_type", "api_family"):
+                value = str(row.get(column) or "").strip().lower()
+                if value and not taxonomy[column]:
+                    taxonomy[column] = value
     except Exception as exc:
-        logger.debug("Catalog asset_class lookup failed for %s: %s", market, exc)
+        logger.debug("Catalog taxonomy lookup failed for %s: %s", market, exc)
         return {}
     return out
 
